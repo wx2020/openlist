@@ -2,13 +2,17 @@ package template
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/pkg/http_range"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/wopan-sdk-go"
 	"github.com/go-resty/resty/v2"
@@ -24,6 +28,9 @@ type Wopan struct {
 	Addition
 	client          *wopan.WoClient
 	defaultFamilyID string
+
+	uploadStates    *uploadStateCache
+	uploadStateOnce sync.Once
 }
 
 // onTokenRefreshed keeps the driver storage in sync with the tokens issued by
@@ -203,6 +210,12 @@ func (d *Wopan) Remove(ctx context.Context, obj model.Obj) error {
 }
 
 func (d *Wopan) Put(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress) error {
+	if stream.GetSize() == 0 {
+		// The reference web client filters empty files before upload
+		// ("已为您过滤无效空文件"); the server cannot represent them.
+		return fmt.Errorf("wopan cannot store 0-byte files: %s", stream.GetName())
+	}
+	state := d.getUploadState(dstDir.GetID(), stream)
 	_, err := d.client.Upload2C(d.getSpaceType(), wopan.Upload2CFile{
 		Name:        stream.GetName(),
 		Size:        stream.GetSize(),
@@ -212,9 +225,67 @@ func (d *Wopan) Put(ctx context.Context, dstDir model.Obj, stream model.FileStre
 		OnProgress: func(current, total int64) {
 			up(100 * float64(current) / float64(total))
 		},
-		Ctx: ctx,
+		Ctx:             ctx,
+		State:           state,
+		MaxChunkRetries: 3,
+		// RangeRead keeps working for non-seekable streams (the
+		// framework caches them on demand), so chunk retries and resume
+		// can always re-read the exact byte range of a part.
+		ChunkReadAt: func(offset, length int64) (io.Reader, error) {
+			return stream.RangeRead(http_range.Range{Start: offset, Length: length})
+		},
 	})
-	return err
+	if err != nil {
+		// State is kept: the next attempt (task retry or a new upload of
+		// the same file) resumes from the last confirmed chunk.
+		return err
+	}
+	d.completeUploadState(dstDir.GetID(), stream)
+	return nil
+}
+
+// getUploadState returns a reusable task state for this destination file,
+// falling back to a fresh one. The fingerprint of the first 8 KiB guards
+// against resuming into a same-name/same-size but different-content file.
+func (d *Wopan) getUploadState(dirID string, stream model.FileStreamer) *wopan.Upload2CState {
+	if d.uploadStates == nil {
+		d.uploadStateOnce.Do(func() {
+			d.uploadStates = newUploadStateCache()
+		})
+	}
+	key := d.uploadStateKey(dirID, stream)
+	if st := d.uploadStates.get(key); st != nil {
+		return st
+	}
+	st := &wopan.Upload2CState{}
+	d.uploadStates.put(key, st)
+	return st
+}
+
+func (d *Wopan) completeUploadState(dirID string, stream model.FileStreamer) {
+	if d.uploadStates == nil {
+		return
+	}
+	d.uploadStates.complete(d.uploadStateKey(dirID, stream))
+}
+
+// uploadStateKey identifies an upload task. RangeRead failures degrade
+// gracefully: the fingerprint is optional, only size/name matter then.
+func (d *Wopan) uploadStateKey(dirID string, stream model.FileStreamer) string {
+	fp := "nofp"
+	const fpSize = 8192
+	if stream.GetSize() >= int64(fpSize) {
+		if rd, err := stream.RangeRead(http_range.Range{Start: 0, Length: fpSize}); err == nil {
+			h := sha1.Sum(streamBytes(rd))
+			fp = hex.EncodeToString(h[:8])
+		}
+	}
+	return fmt.Sprintf("%s|%s|%d|%s", dirID, stream.GetName(), stream.GetSize(), fp)
+}
+
+func streamBytes(rd io.Reader) []byte {
+	b, _ := io.ReadAll(io.LimitReader(rd, 8192))
+	return b
 }
 
 func (d *Wopan) GetDetails(ctx context.Context) (*model.StorageDetails, error) {

@@ -338,3 +338,5 @@ replace github.com/cronokirby/saferith => github.com/Da3zKi7/saferith v0.33.0-fi
 // replace github.com/OpenListTeam/115-sdk-go => ../../OpenListTeam/115-sdk-go
 
 replace github.com/KarpelesLab/reflink => github.com/OpenListTeam/reflink v0.0.0-20260701021214-78760eaeafef
+
+replace github.com/OpenListTeam/wopan-sdk-go => github.com/wx2020/wopan-sdk-go 7622119d660094a3c79d96c519b4045148f6e448
