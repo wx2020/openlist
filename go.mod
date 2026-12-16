@@ -184,7 +184,6 @@ require (
 	github.com/cloudwego/base64x v0.1.7 // indirect
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
 	github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect
-	github.com/fclairamb/go-log v0.6.0 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
@@ -339,4 +338,4 @@ replace github.com/cronokirby/saferith => github.com/Da3zKi7/saferith v0.33.0-fi
 
 replace github.com/KarpelesLab/reflink => github.com/OpenListTeam/reflink v0.0.0-20260701021214-78760eaeafef
 
-replace github.com/OpenListTeam/wopan-sdk-go => github.com/wx2020/wopan-sdk-go 7622119d660094a3c79d96c519b4045148f6e448
+replace github.com/OpenListTeam/wopan-sdk-go => github.com/wx2020/wopan-sdk-go v0.2.1-0.20261216090358-7622119d6600
