@@ -36,37 +36,56 @@ type uploadStateCache struct {
 type uploadStateEntry struct {
 	state   *wopan.Upload2CState
 	created time.Time
+	busy    bool
 }
 
 func newUploadStateCache() *uploadStateCache {
 	return &uploadStateCache{states: make(map[string]*uploadStateEntry)}
 }
 
-func (c *uploadStateCache) get(key string) *wopan.Upload2CState {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.states[key]
-	if !ok {
-		return nil
-	}
-	if time.Since(e.created) > uploadStateTTL {
-		delete(c.states, key)
-		return nil
-	}
-	return e.state
-}
-
-func (c *uploadStateCache) put(key string, st *wopan.Upload2CState) {
+// acquire hands out the task state for an upload identified by key.
+//
+// A free cached state is handed out and marked busy. If the entry is
+// already busy — a previous upload of the same file still in flight, e.g.
+// a task retry racing the original — a standalone fresh state is returned
+// instead and deliberately not cached: sharing one state across
+// concurrent goroutines mixes their server-side chunk tasks AND caused
+// fatal concurrent-map-write crashes (Go kills the whole process for
+// that). With distinct uniqueIds the two uploads stay independent.
+func (c *uploadStateCache) acquire(key string) *wopan.Upload2CState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.gcLocked()
-	c.states[key] = &uploadStateEntry{state: st, created: time.Now()}
+	e, ok := c.states[key]
+	if ok && time.Since(e.created) > uploadStateTTL {
+		delete(c.states, key)
+		ok = false
+	}
+	if ok {
+		if e.busy {
+			return &wopan.Upload2CState{}
+		}
+		e.busy = true
+		return e.state
+	}
+	st := &wopan.Upload2CState{}
+	c.states[key] = &uploadStateEntry{state: st, created: time.Now(), busy: true}
+	return st
 }
 
-func (c *uploadStateCache) complete(key string) {
+// release marks the in-flight upload finished. On success the state is
+// dropped (the file is stored); on failure it stays available so the next
+// attempt resumes from the confirmed chunks.
+func (c *uploadStateCache) release(key string, success bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.states, key)
+	if success {
+		delete(c.states, key)
+		return
+	}
+	if e, ok := c.states[key]; ok {
+		e.busy = false
+	}
 }
 
 func (c *uploadStateCache) gcLocked() {

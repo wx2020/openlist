@@ -216,7 +216,8 @@ func (d *Wopan) Put(ctx context.Context, dstDir model.Obj, stream model.FileStre
 		// ("已为您过滤无效空文件"); the server cannot represent them.
 		return fmt.Errorf("wopan cannot store 0-byte files: %s", stream.GetName())
 	}
-	state := d.getUploadState(dstDir.GetID(), stream)
+	key := d.uploadStateKey(dstDir.GetID(), stream)
+	state := d.acquireUploadState(key)
 	_, err := d.client.Upload2C(d.getSpaceType(), wopan.Upload2CFile{
 		Name:        stream.GetName(),
 		Size:        stream.GetSize(),
@@ -237,37 +238,34 @@ func (d *Wopan) Put(ctx context.Context, dstDir model.Obj, stream model.FileStre
 		},
 	})
 	if err != nil {
-		// State is kept: the next attempt (task retry or a new upload of
-		// the same file) resumes from the last confirmed chunk.
+		// Release without dropping the state: the next attempt (task
+		// retry or a new upload of the same file) resumes from the last
+		// confirmed chunk.
+		d.releaseUploadState(key, false)
 		return err
 	}
-	d.completeUploadState(dstDir.GetID(), stream)
+	d.releaseUploadState(key, true)
 	return nil
 }
 
-// getUploadState returns a reusable task state for this destination file,
-// falling back to a fresh one. The fingerprint of the first 8 KiB guards
-// against resuming into a same-name/same-size but different-content file.
-func (d *Wopan) getUploadState(dirID string, stream model.FileStreamer) *wopan.Upload2CState {
+// acquireUploadState hands out the task state for this upload. A cached
+// free state is reused (resume); a busy one is replaced by a standalone
+// fresh state so concurrent uploads of the same file never share task
+// identity nor state map.
+func (d *Wopan) acquireUploadState(key string) *wopan.Upload2CState {
 	if d.uploadStates == nil {
 		d.uploadStateOnce.Do(func() {
 			d.uploadStates = newUploadStateCache()
 		})
 	}
-	key := d.uploadStateKey(dirID, stream)
-	if st := d.uploadStates.get(key); st != nil {
-		return st
-	}
-	st := &wopan.Upload2CState{}
-	d.uploadStates.put(key, st)
-	return st
+	return d.uploadStates.acquire(key)
 }
 
-func (d *Wopan) completeUploadState(dirID string, stream model.FileStreamer) {
+func (d *Wopan) releaseUploadState(key string, success bool) {
 	if d.uploadStates == nil {
 		return
 	}
-	d.uploadStates.complete(d.uploadStateKey(dirID, stream))
+	d.uploadStates.release(key, success)
 }
 
 // uploadStateKey identifies an upload task. RangeRead failures degrade
